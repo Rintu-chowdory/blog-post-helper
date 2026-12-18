@@ -61,8 +61,28 @@ fallback, retries, rate limits, timeouts, offline), storage, the serverless hand
 ## Deploy
 
 Vercel picks it up with no configuration: static files from the repo root, `api/*.js` as Node
-functions. Any other host needs either the same `/api/generate` + `/api/models` routes or an
-allowlisted origin in the worker.
+functions. The functions send `Access-Control-Allow-Origin: *`, so any host may call them.
+
+GitHub Pages serves this repo from `main` at
+<https://rintu-chowdory.github.io/blog-post-helper/>, but Pages cannot run functions, so the page
+falls back to calling the worker directly. That fallback currently fails: the worker answers with
+
+```
+Access-Control-Allow-Origin: https://rintuchowdory.github.io
+```
+
+while the real origin is `https://rintu-chowdory.github.io` (with a hyphen). The allowlist value
+looks like a typo, so no browser origin matches it. Two ways out, either is enough:
+
+1. Fix the allowed origin in the worker (one line in its CORS headers) and the Pages copy works.
+2. Deploy the Vercel project from this repo and use that URL; the `/api` functions make the
+   browser same-origin, so no allowlist is involved.
+
+A third option for any static host: point it at a deployed copy of the functions with
+
+```html
+<script>window.BLOG_HELPER_CONFIG = { apiBase: 'https://your-app.vercel.app/api' }</script>
+```
 
 ## Behaviour notes
 

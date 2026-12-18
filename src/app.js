@@ -240,7 +240,7 @@ export function initApp(doc = document) {
     const message = error?.message || 'Something went wrong.'
     const hint =
       error?.kind === 'network'
-        ? 'The request never reached the model. If this page is not served by Vercel, the proxy blocks this origin (CORS).'
+        ? 'The request never reached the model. This host is not on the proxy allowlist (CORS), so only a deployment with the /api functions can call it.'
         : error?.kind === 'rate-limit'
           ? 'Free Groq tiers are per-minute limited.'
           : ''

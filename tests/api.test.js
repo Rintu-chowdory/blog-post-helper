@@ -28,6 +28,17 @@ describe('apiBase', () => {
   })
 })
 
+describe('apiBase override', () => {
+  it('honours a configured api base for static hosts', async () => {
+    globalThis.BLOG_HELPER_CONFIG = { apiBase: 'https://helper.vercel.app/api/' }
+    vi.resetModules()
+    const fresh = await import('../src/api.js')
+    expect(fresh.apiBase(location)).toBe('https://helper.vercel.app/api')
+    delete globalThis.BLOG_HELPER_CONFIG
+    vi.resetModules()
+  })
+})
+
 describe('complete', () => {
   it('posts to the serverless route first', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(completion('hello'))

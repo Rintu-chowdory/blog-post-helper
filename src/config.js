@@ -16,6 +16,13 @@ export const BUILTIN_MODELS = [
   { id: 'qwen/qwen3.8-27b', label: 'Qwen3 27B', desc: 'Strong reasoning' },
 ]
 
+/**
+ * A static host (e.g. GitHub Pages) has no /api routes. Set
+ * `window.BLOG_HELPER_CONFIG = { apiBase: 'https://your-app.vercel.app/api' }`
+ * in the page to send requests to a deployed copy of the functions instead.
+ */
+export const CONFIGURED_API_BASE = globalThis.BLOG_HELPER_CONFIG?.apiBase || null
+
 export const DEFAULT_MODEL = 'openai/gpt-oss-120b'
 
 export const REQUEST_TIMEOUT_MS = 45000

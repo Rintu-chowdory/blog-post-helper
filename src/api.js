@@ -1,4 +1,10 @@
-import { BUILTIN_MODELS, REQUEST_TIMEOUT_MS, RETRY_DELAYS_MS, WORKER_URL } from './config.js'
+import {
+  BUILTIN_MODELS,
+  CONFIGURED_API_BASE,
+  REQUEST_TIMEOUT_MS,
+  RETRY_DELAYS_MS,
+  WORKER_URL,
+} from './config.js'
 
 export class ApiError extends Error {
   constructor(message, { kind = 'error', status = 0, retryable = false } = {}) {
@@ -12,6 +18,7 @@ export class ApiError extends Error {
 
 /** Same-origin API route when the site is served by Vercel; null when static. */
 export function apiBase(location = globalThis.location) {
+  if (CONFIGURED_API_BASE) return CONFIGURED_API_BASE.replace(/\/$/, '')
   if (!location || !/^https?:$/.test(location.protocol)) return null
   return `${location.origin}/api`
 }

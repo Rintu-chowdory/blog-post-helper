@@ -89,6 +89,14 @@ describe('POST /api/generate', () => {
     expect(readJson(res).error.message).toContain('proxy')
   })
 
+  it('answers the preflight with permissive CORS headers', async () => {
+    const res = fakeRes()
+    await generate({ method: 'OPTIONS' }, res)
+    expect(res.statusCode).toBe(204)
+    expect(res.headers['Access-Control-Allow-Origin']).toBe('*')
+    expect(res.headers['Access-Control-Allow-Methods']).toContain('POST')
+  })
+
   it('refuses other methods', async () => {
     const res = fakeRes()
     await generate({ method: 'GET' }, res)
@@ -102,6 +110,7 @@ describe('GET /api/models', () => {
     const res = fakeRes()
     await models({ method: 'GET' }, res)
     expect(res.statusCode).toBe(200)
+    expect(res.headers['Access-Control-Allow-Origin']).toBe('*')
     expect(readJson(res).models[0].id).toBe('openai/gpt-oss-120b')
     expect(globalThis.fetch.mock.calls[0][0]).toBe(
       'https://groq-proxy.chowdoryrintu.workers.dev/models',
