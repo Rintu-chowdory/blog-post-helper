@@ -97,6 +97,20 @@
     </div>
     <p class="hint">Press Enter to generate, or <kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd> anywhere.</p>
 
+    <details class="key-panel" id="keyPanel">
+      <summary>API key <span class="key-status" id="keyStatus" data-state="muted">checking…</span></summary>
+      <div class="key-body">
+        <label for="apiKey">Groq API key</label>
+        <div class="key-row">
+          <input id="apiKey" type="password" autocomplete="off" spellcheck="false" aria-describedby="keyHelp">
+          <button type="button" id="saveKey" class="small-btn">Save key</button>
+          <button type="button" id="forgetKey" class="small-btn" hidden>Forget</button>
+        </div>
+        <p id="keyHelp">Stored only in this browser (localStorage), never in the repo. With a key the page calls
+          Groq directly; without one it uses the shared proxy.</p>
+      </div>
+    </details>
+
     <div class="recent" id="recentTopics" hidden></div>
 
     <div class="output-wrap" id="outputWrap" aria-live="polite" aria-atomic="false"></div>

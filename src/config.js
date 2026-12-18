@@ -34,4 +34,5 @@ export const STORAGE = {
   settings: 'bph.settings',
   drafts: 'bph.last-drafts',
   topics: 'bph.recent-topics',
+  apiKey: 'bph.api-key',
 }

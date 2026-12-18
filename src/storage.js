@@ -94,3 +94,20 @@ export function saveAccent(accent) {
     // ignore
   }
 }
+
+export function loadApiKey() {
+  try {
+    return storage()?.getItem(STORAGE.apiKey) || ''
+  } catch {
+    return ''
+  }
+}
+
+export function saveApiKey(key) {
+  try {
+    if (key) storage()?.setItem(STORAGE.apiKey, key)
+    else storage()?.removeItem(STORAGE.apiKey)
+  } catch {
+    // ignore quota/privacy-mode failures
+  }
+}

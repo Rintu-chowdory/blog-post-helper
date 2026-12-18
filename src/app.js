@@ -1,15 +1,17 @@
-import { complete, fetchModels } from './api.js'
+import { ApiError, complete, fetchModels } from './api.js'
 import { DEFAULT_MODEL, STORAGE } from './config.js'
 import { countWords, escapeHtml, escapeMultiline, toDrafts } from './parse.js'
 import { LANGUAGES, TONES, languageLine, introPrompt, refinePrompt, toMarkdown } from './prompts.js'
 import {
   loadAccent,
+  loadApiKey,
   loadDrafts,
   loadSettings,
   loadTheme,
   loadTopics,
   rememberTopic,
   saveAccent,
+  saveApiKey,
   saveDrafts,
   saveSettings,
   saveTheme,
@@ -39,6 +41,10 @@ export function initApp(doc = document) {
   const modeBtn = el('modeBtn')
   const swatches = Array.from(doc.querySelectorAll('.swatch'))
   const recentWrap = el('recentTopics')
+  const keyInput = el('apiKey')
+  const keySave = el('saveKey')
+  const keyForget = el('forgetKey')
+  const keyStatus = el('keyStatus')
 
   if (!topicInput || !btn || !outputWrap) return null
 
@@ -50,6 +56,7 @@ export function initApp(doc = document) {
     busy: false,
     startedAt: 0,
     modelLabel: '',
+    apiKey: loadApiKey(),
     recent: loadTopics(),
   }
 
@@ -111,6 +118,49 @@ export function initApp(doc = document) {
     control?.addEventListener('change', readSettings)
   })
 
+  // ---------- api key ----------
+
+  const renderKeyState = () => {
+    const hasKey = Boolean(state.apiKey)
+    if (keyStatus) {
+      keyStatus.textContent = hasKey ? 'using your key · direct to Groq' : 'no key · using the shared proxy'
+      keyStatus.dataset.state = hasKey ? 'ok' : 'muted'
+    }
+    if (keyInput) {
+      keyInput.value = hasKey ? '••••••••••••' : ''
+      keyInput.placeholder = hasKey ? 'saved in this browser' : 'gsk_…'
+    }
+    if (keyForget) keyForget.hidden = !hasKey
+  }
+
+  const useKey = (key) => {
+    state.apiKey = key
+    saveApiKey(key)
+    renderKeyState()
+    refreshModels()
+  }
+
+  keySave?.addEventListener('click', () => {
+    const typed = keyInput?.value.trim() || ''
+    if (!typed || typed.startsWith('•')) {
+      if (keyInput) keyInput.focus()
+      return
+    }
+    useKey(typed)
+  })
+
+  keyInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      keySave?.click()
+    }
+  })
+
+  keyForget?.addEventListener('click', () => {
+    useKey('')
+    if (keyInput) keyInput.value = ''
+  })
+
   // ---------- models ----------
 
   const fillModels = (models, source) => {
@@ -127,10 +177,15 @@ export function initApp(doc = document) {
     saveSettings(state.settings)
   }
 
+  const refreshModels = () => {
+    fetchModels({ apiKey: state.apiKey })
+      .then(({ models, source }) => fillModels(models, source))
+      .catch(() => {})
+  }
+
   fillModels([{ id: DEFAULTS.model, label: 'GPT-OSS 120B' }], 'fallback')
-  fetchModels()
-    .then(({ models, source }) => fillModels(models, source))
-    .catch(() => {})
+  renderKeyState()
+  refreshModels()
 
   // ---------- recent topics ----------
 
@@ -291,7 +346,7 @@ export function initApp(doc = document) {
 
     try {
       const prompt = introPrompt({ topic, tone, length, variants: variantCount, language: languageValue(language) })
-      const { text, model: usedModel } = await complete({ prompt, model })
+      const { text, model: usedModel } = await complete({ prompt, model, apiKey: state.apiKey })
       let { title, intros } = toDrafts(text, { expected: variantCount })
 
       if (!intros.length) throw new Error('The model replied without any text.')
@@ -308,7 +363,7 @@ export function initApp(doc = document) {
         ].join('\n')
 
         try {
-          const second = await complete({ prompt: topUp, model })
+          const second = await complete({ prompt: topUp, model, apiKey: state.apiKey })
           const extra = toDrafts(second.text, { expected: missing })
           intros = [...intros, ...extra.intros].slice(0, variantCount)
         } catch {
@@ -367,7 +422,7 @@ export function initApp(doc = document) {
 
       for (const idx of indices) {
         const prompt = refinePrompt({ draft: state.drafts.intros[idx], instruction, language })
-        const { text, model } = await complete({ prompt, model: state.settings.model })
+        const { text, model } = await complete({ prompt, model: state.settings.model, apiKey: state.apiKey })
         const parsed = toDrafts(text, { expected: 1 })
         const next = parsed.intros[0] || ''
         if (!next) throw new Error('The model replied without any text.')

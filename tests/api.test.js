@@ -40,6 +40,23 @@ describe('apiBase override', () => {
 })
 
 describe('complete', () => {
+  it('calls Groq directly when a key is supplied', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(completion('with key'))
+    const result = await complete({ prompt: 'p', model: DEFAULT_MODEL, apiKey: 'gsk_test', fetchImpl })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(fetchImpl.mock.calls[0][0]).toBe('https://api.groq.com/openai/v1/chat/completions')
+    expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBe('Bearer gsk_test')
+    expect(result).toMatchObject({ text: 'with key', via: 'groq-direct' })
+  })
+
+  it('reports a rejected key without retrying', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ error: { message: 'Invalid API Key' } }, 401))
+    await expect(complete({ prompt: 'p', model: DEFAULT_MODEL, apiKey: 'bad', fetchImpl })).rejects.toMatchObject({
+      kind: 'key',
+    })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
   it('posts to the serverless route first', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(completion('hello'))
     const result = await complete({ prompt: 'p', model: DEFAULT_MODEL, fetchImpl, location })
@@ -62,7 +79,7 @@ describe('complete', () => {
     const result = await complete({ prompt: 'p', model: DEFAULT_MODEL, fetchImpl, location })
     expect(fetchImpl.mock.calls[1][0]).toBe(WORKER_URL)
     expect(result.text).toBe('from worker')
-    expect(result.via).toBe('direct')
+    expect(result.via).toBe('worker')
   })
 
   it('skips the serverless route entirely on static hosts', async () => {
@@ -151,6 +168,16 @@ describe('fetchModels', () => {
     const result = await fetchModels({ fetchImpl, location })
     expect(result.source).toBe('live')
     expect(result.models[0].id).toBe('openai/gpt-oss-120b')
+  })
+
+  it('lists models straight from Groq with a key', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      jsonResponse({ data: [{ id: 'openai/gpt-oss-120b' }, { id: 'qwen/qwen3.8-27b' }] }),
+    )
+    const result = await fetchModels({ apiKey: 'gsk_test', fetchImpl })
+    expect(result.source).toBe('groq')
+    expect(result.models.map((m) => m.id)).toEqual(['openai/gpt-oss-120b', 'qwen/qwen3.8-27b'])
+    expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBe('Bearer gsk_test')
   })
 
   it('falls back to the built-in list', async () => {

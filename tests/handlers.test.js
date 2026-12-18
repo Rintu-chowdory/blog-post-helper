@@ -27,6 +27,8 @@ const readJson = (res) => JSON.parse(res.body)
 
 beforeEach(() => {
   globalThis.fetch = vi.fn()
+  delete process.env.GROQ_API_KEY
+  delete process.env.GROQ_API_KEY_4
 })
 
 afterEach(() => {

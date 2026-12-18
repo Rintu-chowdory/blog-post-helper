@@ -1,5 +1,8 @@
 import { callWorker, sendJson } from './_worker.js'
 
+const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions'
+const envKey = () => process.env.GROQ_API_KEY || process.env.GROQ_API_KEY_4 || ''
+
 /**
  * POST /api/generate
  * Body: { model, messages, temperature }
@@ -33,6 +36,27 @@ export default async function handler(req, res) {
   if (!payload?.messages?.length || !payload?.model) {
     sendJson(res, 400, { error: { message: 'model and messages are required.' } })
     return
+  }
+
+  const apiKey = envKey()
+
+  if (apiKey) {
+    try {
+      const upstream = await fetch(GROQ_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({
+          model: payload.model,
+          messages: payload.messages,
+          temperature: payload.temperature ?? 0.7,
+        }),
+      })
+      sendJson(res, upstream.status, await upstream.json())
+      return
+    } catch {
+      sendJson(res, 502, { error: { message: 'Could not reach Groq.' } })
+      return
+    }
   }
 
   try {

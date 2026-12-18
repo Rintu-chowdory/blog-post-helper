@@ -1,178 +1,225 @@
-import {
-  BUILTIN_MODELS,
-  CONFIGURED_API_BASE,
-  REQUEST_TIMEOUT_MS,
-  RETRY_DELAYS_MS,
-  WORKER_URL,
-} from './config.js'
+import { BUILTIN_MODELS, REQUEST_TIMEOUT_MS, RETRY_DELAYS_MS, WORKER_URL } from './config.js'
+
+/** Groq's public API. It sends `Access-Control-Allow-Origin: *`, so a browser
+ * may call it directly when the visitor supplies their own key. */
+export const GROQ_URL = 'https://api.groq.com/openai/v1'
 
 export class ApiError extends Error {
-  constructor(message, { kind = 'error', status = 0, retryable = false } = {}) {
+  constructor(message, { kind = 'unknown', status = 0, retryable = false, cause } = {}) {
     super(message)
     this.name = 'ApiError'
     this.kind = kind
     this.status = status
     this.retryable = retryable
+    this.cause = cause
   }
 }
 
-/** Same-origin API route when the site is served by Vercel; null when static. */
-export function apiBase(location = globalThis.location) {
-  if (CONFIGURED_API_BASE) return CONFIGURED_API_BASE.replace(/\/$/, '')
-  if (!location || !/^https?:$/.test(location.protocol)) return null
-  return `${location.origin}/api`
+/** Same-origin API when the site runs on a host with serverless functions. */
+export function apiBase(loc = globalThis.location) {
+  const override = globalThis.BLOG_HELPER_CONFIG?.apiBase
+  if (override) return String(override).replace(/\/$/, '')
+  const origin = loc?.origin || ''
+  if (!origin || origin === 'null' || loc?.protocol === 'file:') return null
+  return `${origin}/api`
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function request(url, options, { timeoutMs = REQUEST_TIMEOUT_MS, fetchImpl = globalThis.fetch } = {}) {
+/** Abort a request that runs past the timeout so the UI never hangs. */
+async function timedFetch(fetchImpl, url, init, timeoutMs = REQUEST_TIMEOUT_MS) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
-
   try {
-    return await fetchImpl(url, { ...options, signal: controller.signal })
+    return await fetchImpl(url, { ...init, signal: controller.signal })
   } finally {
     clearTimeout(timer)
   }
 }
 
+/** Fetch failures arrive as TypeError/AbortError; give them a useful kind. */
+function toNetworkError(error) {
+  if (error instanceof ApiError) return error
+  const timedOut = error?.name === 'AbortError' || /timeout/i.test(error?.message || '')
+  return new ApiError(timedOut ? 'The model took too long to answer.' : 'Could not reach the model.', {
+    kind: timedOut ? 'timeout' : 'network',
+    retryable: true,
+    cause: error,
+  })
+}
+
+async function readJson(response) {
+  const text = await response.text()
+  if (!text) return null
+  try {
+    return JSON.parse(text)
+  } catch {
+    return { raw: text }
+  }
+}
+
 function describeHttpError(status, payload) {
   const upstream = payload?.error?.message || payload?.message || ''
-  if (status === 429) {
-    return new ApiError('The model is rate limited right now. Give it a few seconds.', {
-      kind: 'rate-limit',
-      status,
-      retryable: true,
-    })
+  const detail = upstream ? ` ${upstream}` : ''
+
+  if (status === 401 || status === 403) {
+    return new ApiError('Groq rejected the API key.', { kind: 'key', status })
   }
-  if (status === 404 && /model/i.test(upstream)) {
-    return new ApiError(`That model is no longer available upstream (${upstream}).`, {
-      kind: 'model',
-      status,
-    })
+  if (status === 429) {
+    return new ApiError('Rate limit reached, try again in a moment.', { kind: 'rate', status, retryable: true })
   }
   if (status >= 500) {
-    return new ApiError('The proxy had a server error.', { kind: 'server', status, retryable: true })
+    return new ApiError(`The model service is having trouble (${status}).`, { kind: 'server', status, retryable: true })
   }
-  return new ApiError(upstream || `Request failed (${status}).`, { kind: 'http', status })
+  if (status === 404 && /model/i.test(upstream)) {
+    return new ApiError(`That model is not available.${detail}`, { kind: 'model', status })
+  }
+  return new ApiError(`Request failed (${status}).${detail}`, { kind: 'http', status })
 }
 
-function readErrorBody(response) {
-  return response
-    .clone()
-    .json()
-    .catch(() => null)
-}
-
-/** POST a prompt to the model, retrying transient failures. */
-export async function complete({
-  prompt,
-  model,
-  temperature = 0.7,
-  fetchImpl = globalThis.fetch,
-  retryDelays = RETRY_DELAYS_MS,
-  timeoutMs = REQUEST_TIMEOUT_MS,
-  location = globalThis.location,
-} = {}) {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    throw new ApiError('You appear to be offline.', { kind: 'offline' })
-  }
-
-  const body = JSON.stringify({
-    model,
-    messages: [{ role: 'user', content: prompt }],
-    temperature,
+/** Fetch the model list straight from Groq using the visitor's key. */
+export async function directModels(apiKey, fetchImpl = globalThis.fetch) {
+  const response = await fetchImpl(`${GROQ_URL}/models`, {
+    headers: { Authorization: `Bearer ${apiKey}` },
   })
+  if (!response.ok) throw describeHttpError(response.status, await readJson(response))
+  const payload = await readJson(response)
+  return (payload?.data || []).map((model) => ({ id: model.id, label: model.id, desc: '' }))
+}
 
+async function directComplete({ prompt, model, apiKey, fetchImpl, retryDelays, timeoutMs }) {
+  let lastError = new ApiError('The request could not be made.', { kind: 'network' })
+
+  for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+    try {
+      const response = await timedFetch(fetchImpl, `${GROQ_URL}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.7 }),
+      }, timeoutMs)
+
+      if (!response.ok) {
+        const error = describeHttpError(response.status, await readJson(response))
+        lastError = error
+        if (!error.retryable) throw error
+        await sleep(retryDelays[attempt] ?? 0)
+        continue
+      }
+
+      const payload = await readJson(response)
+      const text = payload?.choices?.[0]?.message?.content
+      if (!text) throw new ApiError('The model replied with an empty message.', { kind: 'empty' })
+      return { text, model: payload?.model || model, via: 'groq-direct' }
+    } catch (error) {
+      if (error instanceof ApiError && !error.retryable) throw error
+      lastError = toNetworkError(error)
+      await sleep(retryDelays[attempt] ?? 0)
+    }
+  }
+
+  throw lastError
+}
+
+async function proxiedComplete({ prompt, model, fetchImpl, retryDelays, location, timeoutMs }) {
   const base = apiBase(location)
-  const attempts = []
-
-  if (base) attempts.push({ url: `${base}/generate`, via: 'serverless' })
-  attempts.push({ url: WORKER_URL, via: 'direct' })
-
-  let lastError = null
+  const attempts = [
+    ...(base ? [{ via: 'serverless', url: `${base}/generate` }] : []),
+    { via: 'worker', url: WORKER_URL },
+  ]
+  let lastError = new ApiError('The request could not be made.', { kind: 'network' })
 
   for (const attempt of attempts) {
     for (let tryIndex = 0; tryIndex <= retryDelays.length; tryIndex += 1) {
       try {
-        const response = await request(
-          attempt.url,
-          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body },
-          { timeoutMs, fetchImpl },
-        )
+        const response = await timedFetch(fetchImpl, attempt.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'user', content: prompt }],
+            temperature: 0.7,
+          }),
+        }, timeoutMs)
 
         if (!response.ok) {
-          const payload = await readErrorBody(response)
-          const upstreamError = Boolean(payload?.error?.message || payload?.message)
-
-          // No serverless function on this host (static hosting): try the worker.
-          if (
-            attempt.via === 'serverless' &&
-            (response.status === 404 || response.status === 405) &&
-            !upstreamError
-          ) {
-            lastError = new ApiError('No serverless route here.', {
-              kind: 'no-route',
-              status: response.status,
-            })
+          const payload = await readJson(response)
+          const looksUpstream = Boolean(payload?.error?.message)
+          if ((response.status === 404 || response.status === 405) && attempt.via === 'serverless' && !looksUpstream) {
+            lastError = new ApiError('No serverless route here.', { kind: 'no-route', status: response.status })
             break
           }
-
           const error = describeHttpError(response.status, payload)
-          if (error.retryable && tryIndex < retryDelays.length) {
-            await sleep(retryDelays[tryIndex])
-            continue
-          }
-          throw error
-        }
-
-        const data = await response.json()
-        const text = data?.choices?.[0]?.message?.content?.trim()
-        if (!text) {
-          throw new ApiError('The model returned an empty reply.', { kind: 'empty', retryable: true })
-        }
-        return { text, model: data?.model || model, via: attempt.via }
-      } catch (error) {
-        if (error instanceof ApiError && !error.retryable) throw error
-        if (error?.name === 'AbortError') {
-          lastError = new ApiError('The request timed out.', { kind: 'timeout', retryable: true })
-        } else if (error instanceof ApiError) {
           lastError = error
-        } else {
-          lastError = new ApiError(
-            error?.message || 'The request failed. This is usually CORS or a dropped connection.',
-            { kind: 'network', retryable: true },
-          )
-        }
-        if (tryIndex < retryDelays.length) {
-          await sleep(retryDelays[tryIndex])
+          if (!error.retryable) throw error
+          await sleep(retryDelays[tryIndex] ?? 0)
           continue
         }
-        break
+
+        const payload = await readJson(response)
+        const text = payload?.choices?.[0]?.message?.content
+        if (!text) throw new ApiError('The model replied with an empty message.', { kind: 'empty' })
+        return { text, model: payload?.model || model, via: attempt.via }
+      } catch (error) {
+        if (error instanceof ApiError && !error.retryable) throw error
+        lastError = toNetworkError(error)
+        await sleep(retryDelays[tryIndex] ?? 0)
       }
     }
   }
 
-  throw lastError || new ApiError('Could not reach the model.')
+  throw lastError
 }
 
-/** Fetch the model list from the proxy, falling back to the built-in list. */
-export async function fetchModels({ fetchImpl = globalThis.fetch, location = globalThis.location } = {}) {
-  const base = apiBase(location)
-  const urls = []
-  if (base) urls.push(`${base}/models`)
-  urls.push(`${WORKER_URL}/models`)
+/**
+ * Ask for a completion. With a visitor-supplied key the browser talks to Groq
+ * directly; otherwise it goes through the same-origin function or the worker.
+ */
+export async function complete({
+  prompt,
+  model,
+  apiKey,
+  fetchImpl = globalThis.fetch,
+  retryDelays = RETRY_DELAYS_MS,
+  location,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+}) {
+  if (!prompt?.trim()) throw new ApiError('Nothing to send.', { kind: 'empty' })
+  if (apiKey) return directComplete({ prompt, model, apiKey, fetchImpl, retryDelays, timeoutMs })
+  return proxiedComplete({ prompt, model, fetchImpl, retryDelays, location, timeoutMs })
+}
 
-  for (const url of urls) {
+/** Model list for the selector: Groq directly when a key exists, else the proxy. */
+export async function fetchModels({ apiKey, fetchImpl = globalThis.fetch, location } = {}) {
+  if (apiKey) {
     try {
-      const response = await request(url, { method: 'GET' }, { timeoutMs: 8000, fetchImpl })
-      if (!response.ok) continue
-      const data = await response.json()
-      const models = (data?.models || []).filter((model) => model?.id)
-      if (models.length) return { models, source: 'live' }
+      const models = await directModels(apiKey, fetchImpl)
+      if (models.length) return { models, source: 'groq' }
     } catch {
-      // try the next source
+      return { models: BUILTIN_MODELS, source: 'fallback' }
     }
+  }
+
+  const base = apiBase(location)
+  if (base) {
+    try {
+      const response = await fetchImpl(`${base}/models`)
+      if (response.ok) {
+        const payload = await readJson(response)
+        if (Array.isArray(payload?.models) && payload.models.length) return { models: payload.models, source: 'live' }
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  try {
+    const response = await fetchImpl(`${WORKER_URL}/models`)
+    if (response.ok) {
+      const payload = await readJson(response)
+      if (Array.isArray(payload?.models) && payload.models.length) return { models: payload.models, source: 'live' }
+    }
+  } catch {
+    // fall through
   }
 
   return { models: BUILTIN_MODELS, source: 'fallback' }

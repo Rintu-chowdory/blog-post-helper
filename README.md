@@ -22,6 +22,16 @@ worker directly. That only works from an origin the worker allows.
 Models are read from the worker's `/models` endpoint at load time, with a built-in list as
 fallback, so a retired model shows up as a choice problem rather than a broken app.
 
+## API key
+
+The page works without any setup through the shared proxy, but that proxy is restricted and may be
+down. Open **API key**, paste a Groq key (`gsk_...`) and save: the key is kept in this browser's
+localStorage only, and the page then calls `api.groq.com` directly (Groq sends
+`Access-Control-Allow-Origin: *`, so the browser may do that). Nothing is committed.
+
+For a deployment with serverless functions (Vercel), set `GROQ_API_KEY` in the project's environment
+instead and every visitor shares that key without ever seeing it.
+
 ## Run it locally
 
 ```bash
