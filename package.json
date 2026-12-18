@@ -1,0 +1,18 @@
+{
+  "name": "blog-post-helper",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Give it a topic and get a blog post introduction to open with.",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "verify": "npm run test",
+    "serve": "npx --yes serve -l 4173 .",
+    "dev": "node dev-server.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^28.1.0",
+    "vitest": "^4.1.12"
+  }
+}
